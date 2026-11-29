@@ -1,0 +1,496 @@
+services:
+  qbit-bot:
+    image: python:3.12-slim
+    restart: unless-stopped
+    environment:
+      - QBIT_URL=http://192.168.1.100:8080
+      - QBIT_USER=admin
+      - QBIT_PASSWORD=SUA_SENHA_QBITTORRENT
+      - BOT_TOKEN=SEU_TOKEN_DO_BOTFATHER
+      - ALLOWED_USERS=SEU_ID_TELEGRAM
+    command:
+      - python3
+      - '-c'
+      - >-
+        import base64, json, os, re, time, urllib.parse, urllib.request, uuid
+
+
+        TOKEN = os.environ["BOT_TOKEN"]
+
+        QBIT_URL = os.environ["QBIT_URL"].rstrip("/")
+
+        QBIT_USER = os.environ["QBIT_USER"]
+
+        QBIT_PASS = os.environ["QBIT_PASSWORD"]
+
+        ALLOWED = {x.strip() for x in os.environ.get("ALLOWED_USERS",
+        "").split(",") if x.strip()}
+
+        API = f"https://api.telegram.org/bot{TOKEN}"
+
+        FILE_API = f"https://api.telegram.org/file/bot{TOKEN}"
+
+
+        CATEGORIES = {
+            "filmes": "Filmes",
+            "series": "series",
+            "animes": "Animes",
+            "animations": "Animations",
+        }
+
+        PENDING = {}
+
+
+        def normalize_cat(word):
+            if not word:
+                return ""
+            clean = re.sub(r"[^a-zA-Z]", "", word).lower()
+            return CATEGORIES.get(clean, "")
+
+        def tg(method, data=None, sock_timeout=60):
+            payload = {}
+            for k, v in (data or {}).items():
+                payload[k] = json.dumps(v) if isinstance(v, (dict, list)) else v
+            req = urllib.request.Request(
+                f"{API}/{method}",
+                data=urllib.parse.urlencode(payload).encode(),
+            )
+            with urllib.request.urlopen(req, timeout=sock_timeout) as r:
+                return json.loads(r.read().decode())
+
+        def tg_edit_or_send(chat_id, msg_id, text, reply_markup=None):
+            if msg_id:
+                try:
+                    data = {"chat_id": chat_id, "message_id": msg_id, "text": text}
+                    if reply_markup is not None:
+                        data["reply_markup"] = reply_markup
+                    return tg("editMessageText", data)
+                except Exception as e:
+                    if "message is not modified" in str(e).lower():
+                        return None
+            data = {"chat_id": chat_id, "text": text}
+            if reply_markup is not None:
+                data["reply_markup"] = reply_markup
+            return tg("sendMessage", data)
+
+        def tg_download_file(file_id):
+            info = tg("getFile", {"file_id": file_id}, sock_timeout=15)
+            fp = info["result"]["file_path"]
+            with urllib.request.urlopen(f"{FILE_API}/{fp}", timeout=20) as r:
+                return r.read()
+
+        def category_keyboard(pending_id):
+            return {
+                "inline_keyboard": [
+                    [
+                        {"text": "🎬 Filmes", "callback_data": f"cat|{pending_id}|Filmes"},
+                        {"text": "📺 series", "callback_data": f"cat|{pending_id}|series"},
+                    ],
+                    [
+                        {"text": "⛩️ Animes", "callback_data": f"cat|{pending_id}|Animes"},
+                        {"text": "✨ Animations", "callback_data": f"cat|{pending_id}|Animations"},
+                    ],
+                    [
+                        {"text": "📁 Sem categoria", "callback_data": f"cat|{pending_id}|"},
+                    ],
+                ]
+            }
+
+        def qbit_opener():
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+            login_data = urllib.parse.urlencode({"username": QBIT_USER, "password": QBIT_PASS}).encode()
+            opener.open(urllib.request.Request(f"{QBIT_URL}/api/v2/auth/login", data=login_data), timeout=10).read()
+            return opener
+
+        def parse_category_and_magnet(text):
+            m = re.search(r"(magnet:\?\S+)", text)
+            if not m:
+                return "", None
+            magnet = m.group(1)
+            prefix = text[:m.start()].strip()
+            first_word = prefix.split()[0] if prefix else ""
+            return normalize_cat(first_word), magnet
+
+        def qbit_add_magnet(magnet, category=""):
+            op = qbit_opener()
+            payload = {"urls": magnet}
+            if category:
+                payload["category"] = category
+            data = urllib.parse.urlencode(payload).encode()
+            return op.open(urllib.request.Request(f"{QBIT_URL}/api/v2/torrents/add", data=data), timeout=10).read().decode()
+
+        def qbit_add_torrent_bytes(filename, content_bytes, category=""):
+            op = qbit_opener()
+            boundary = "----WebKitFormBoundary" + uuid.uuid4().hex
+            crlf = "\r\n"
+            parts = [
+                f"--{boundary}{crlf}".encode("utf-8"),
+                f'Content-Disposition: form-data; name="torrents"; filename="{filename}"{crlf}'.encode("utf-8"),
+                f"Content-Type: application/x-bittorrent{crlf}{crlf}".encode("utf-8"),
+                content_bytes,
+                crlf.encode("utf-8"),
+            ]
+            if category:
+                parts.extend([
+                    f"--{boundary}{crlf}".encode("utf-8"),
+                    f'Content-Disposition: form-data; name="category"{crlf}{crlf}'.encode("utf-8"),
+                    category.encode("utf-8"),
+                    crlf.encode("utf-8"),
+                ])
+            parts.append(f"--{boundary}--{crlf}".encode("utf-8"))
+            body = b"".join(parts)
+            req = urllib.request.Request(f"{QBIT_URL}/api/v2/torrents/add", data=body, method="POST")
+            req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+            return op.open(req, timeout=15).read().decode()
+
+        def qbit_info():
+            op = qbit_opener()
+            raw = op.open(urllib.request.Request(f"{QBIT_URL}/api/v2/torrents/info"), timeout=10).read().decode()
+            return json.loads(raw or "[]")
+
+        def qbit_action_hashes(endpoint, hashes_list):
+            if not hashes_list:
+                return
+            op = qbit_opener()
+            data = urllib.parse.urlencode({"hashes": "|".join(hashes_list)}).encode()
+            op.open(urllib.request.Request(f"{QBIT_URL}/api/v2/torrents/{endpoint}", data=data), timeout=10).read()
+
+        def qbit_delete_hashes(hashes_list, delete_files=False):
+            if not hashes_list:
+                return
+            op = qbit_opener()
+            data = urllib.parse.urlencode({
+                "hashes": "|".join(hashes_list),
+                "deleteFiles": "true" if delete_files else "false",
+            }).encode()
+            op.open(urllib.request.Request(f"{QBIT_URL}/api/v2/torrents/delete", data=data), timeout=10).read()
+
+        def qbit_toggle_all(action):
+            items = qbit_info()
+            hashes = [t["hash"] for t in items if t.get("hash")]
+            if not hashes:
+                return "Nenhum torrent na lista."
+            endpoint = "pause" if action == "pause" else "resume"
+            qbit_action_hashes(endpoint, hashes)
+            return "Todos os torrents pausados." if action == "pause" else "Todos os torrents retomados."
+
+        def fmt_speed(bps):
+            bps = float(bps or 0)
+            if bps <= 0:
+                return "0 B/s"
+            for unit in ["B/s", "KB/s", "MB/s", "GB/s"]:
+                if bps < 1024 or unit == "GB/s":
+                    return f"{bps:.1f} {unit}" if unit != "B/s" else f"{int(bps)} B/s"
+                bps /= 1024.0
+
+        def fmt_eta(eta_sec):
+            try:
+                sec = int(eta_sec)
+            except Exception:
+                return "--"
+            if sec < 0 or sec >= 8640000:
+                return "∞"
+            h = sec // 3600
+            m = (sec % 3600) // 60
+            s = sec % 60
+            if h > 0:
+                return f"{h}h{m:02d}m"
+            if m > 0:
+                return f"{m}m{s:02d}s"
+            return f"{s}s"
+
+        def progress_bar(pct, width=10):
+            pct = max(0.0, min(100.0, float(pct or 0)))
+            filled = int(round((pct / 100.0) * width))
+            filled = max(0, min(width, filled))
+            return "▓" * filled + "░" * (width - filled)
+
+        def state_icon(state, pct):
+            st = (state or "").lower()
+            if pct >= 99.9 or "up" in st or "seed" in st:
+                return "✅"
+            if "pause" in st or "stop" in st:
+                return "⏸️"
+            if "error" in st or "missing" in st:
+                return "⚠️"
+            if "meta" in st or "alloc" in st or "check" in st:
+                return "🔍"
+            return "⬇️"
+
+        def cat_code(cat_name):
+            mapping = {"Filmes": "F", "series": "S", "Animes": "A", "Animations": "N"}
+            return mapping.get(cat_name, "ALL")
+
+        def cat_from_code(code):
+            mapping = {"F": "Filmes", "S": "series", "A": "Animes", "N": "Animations"}
+            return mapping.get(code, "ALL")
+
+        def build_delete_confirm_view(h_prefix, filter_cat="ALL"):
+            items = qbit_info()
+            target = next((t for t in items if (t.get("hash") or "").startswith(h_prefix)), None)
+            if not target:
+                return build_status_view(filter_cat)
+            name = (target.get("name") or "Sem nome").strip()
+            pct = round((target.get("progress", 0) or 0) * 100, 1)
+            cat = target.get("category") or "Sem cat"
+            code = cat_code(filter_cat)
+            text = (
+                f"🗑️ Confirmar exclusao do torrent:\n\n"
+                f"• Nome: {name}\n"
+                f"• Categoria: {cat}  |  Progresso: {pct}%\n\n"
+                f"Escolha como deseja remover:"
+            )
+            kb = {
+                "inline_keyboard": [
+                    [
+                        {"text": "🗑 Só torrent", "callback_data": f"dl|0|{h_prefix}|{code}"},
+                        {"text": "💥 Torrent + arquivos", "callback_data": f"dl|1|{h_prefix}|{code}"},
+                    ],
+                    [
+                        {"text": "↩️ Voltar", "callback_data": f"st|{code}"},
+                    ],
+                ]
+            }
+            return text, kb
+
+        def build_status_view(filter_cat="ALL"):
+            all_items = qbit_info()
+            if filter_cat and filter_cat != "ALL":
+                items = [t for t in all_items if (t.get("category") or "") == filter_cat]
+            else:
+                filter_cat = "ALL"
+                items = all_items
+
+            total_dl = sum(float(t.get("dlspeed") or 0) for t in all_items)
+            total_up = sum(float(t.get("upspeed") or 0) for t in all_items)
+            filtro_label = "Todas" if filter_cat == "ALL" else filter_cat
+
+            rows = [
+                [
+                    {"text": "• Todas" if filter_cat == "ALL" else "Todas", "callback_data": "st|ALL"},
+                    {"text": "• Filmes" if filter_cat == "Filmes" else "Filmes", "callback_data": "st|F"},
+                    {"text": "• series" if filter_cat == "series" else "series", "callback_data": "st|S"},
+                ],
+                [
+                    {"text": "• Animes" if filter_cat == "Animes" else "Animes", "callback_data": "st|A"},
+                    {"text": "• Animations" if filter_cat == "Animations" else "Animations", "callback_data": "st|N"},
+                ],
+            ]
+
+            if not items:
+                text = (
+                    f"📊 Status qBittorrent | Filtro: {filtro_label}\n"
+                    f"⬇️ {fmt_speed(total_dl)}  ⬆️ {fmt_speed(total_up)}  📦 0/{len(all_items)}\n\n"
+                    f"Nenhum torrent encontrado para este filtro."
+                )
+                rows.append([
+                    {"text": "🔄 Atualizar", "callback_data": f"st|{cat_code(filter_cat)}"},
+                    {"text": "▶ Retomar todos", "callback_data": f"act|resume|{cat_code(filter_cat)}"},
+                ])
+                return text, {"inline_keyboard": rows}
+
+            shown = items[:6]
+            clean_lines = [
+                f"📊 Status qBittorrent | Filtro: {filtro_label}",
+                f"⬇️ {fmt_speed(total_dl)}  ⬆️ {fmt_speed(total_up)}  📦 {len(items)}/{len(all_items)}",
+                "",
+            ]
+            for idx, t in enumerate(shown, start=1):
+                name = (t.get("name") or "Sem nome").strip()
+                if len(name) > 38:
+                    name = name[:35] + "..."
+                pct = round((t.get("progress", 0) or 0) * 100, 1)
+                cat = t.get("category") or "Sem cat"
+                st = t.get("state") or ""
+                icon = state_icon(st, pct)
+                bar = progress_bar(pct)
+                dl = fmt_speed(t.get("dlspeed"))
+                eta = fmt_eta(t.get("eta"))
+                clean_lines.append(
+                    f"{idx}. {icon} {name}\n"
+                    f"   {bar} {pct}%  |  {cat}\n"
+                    f"   ⬇️ {dl}  |  ⏳ {eta}  |  {st}"
+                )
+                h = (t.get("hash") or "")[:12]
+                is_paused = ("pause" in st.lower() or "stop" in st.lower())
+                if h:
+                    btn_txt = f"▶ #{idx}" if is_paused else f"⏸ #{idx}"
+                    btn_act = f"th|resume|{h}|{cat_code(filter_cat)}" if is_paused else f"th|pause|{h}|{cat_code(filter_cat)}"
+                    rows.append([
+                        {"text": btn_txt, "callback_data": btn_act},
+                        {"text": f"🗑 #{idx}", "callback_data": f"dc|{h}|{cat_code(filter_cat)}"},
+                    ])
+
+            if len(items) > 6:
+                clean_lines.append(f"\nMostrando {len(shown)} de {len(items)} torrents.")
+
+            rows.append([
+                {"text": "🔄 Atualizar", "callback_data": f"st|{cat_code(filter_cat)}"},
+                {"text": "⏸ Pausar todos", "callback_data": f"act|pause|{cat_code(filter_cat)}"},
+                {"text": "▶ Retomar todos", "callback_data": f"act|resume|{cat_code(filter_cat)}"},
+            ])
+
+            return "\n".join(clean_lines), {"inline_keyboard": rows}
+
+        print("Bot iniciado com opcao de deletar torrent e painel visual...", flush=True)
+
+        offset = 0
+
+        while True:
+            try:
+                res = tg("getUpdates", {"offset": offset, "timeout": 25, "allowed_updates": ["message", "callback_query"]}, sock_timeout=60)
+                for upd in res.get("result", []):
+                    offset = upd["update_id"] + 1
+
+                    cb = upd.get("callback_query")
+                    if cb:
+                        uid = str((cb.get("from") or {}).get("id", ""))
+                        cb_id = cb.get("id")
+                        msg = cb.get("message") or {}
+                        chat_id = (msg.get("chat") or {}).get("id")
+                        msg_id = msg.get("message_id")
+                        data_str = cb.get("data") or ""
+                        if ALLOWED and uid not in ALLOWED:
+                            tg("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Acesso nao autorizado.", "show_alert": True})
+                            continue
+
+                        if data_str.startswith("cat|"):
+                            _, pid, chosen_cat = data_str.split("|", 2)
+                            item = PENDING.pop(pid, None)
+                            if not item:
+                                tg("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Item expirado. Reenvie o link/arquivo.", "show_alert": True})
+                                continue
+                            if item["kind"] == "magnet":
+                                out = qbit_add_magnet(item["magnet"], chosen_cat)
+                                label = "magnet"
+                            else:
+                                raw_bytes = base64.b64decode(item["b64"])
+                                out = qbit_add_torrent_bytes(item["filename"], raw_bytes, chosen_cat)
+                                label = item["filename"]
+                            cat_txt = f" na categoria '{chosen_cat}'" if chosen_cat else " sem categoria"
+                            tg("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Enviado{cat_txt}!"})
+                            if chat_id and msg_id:
+                                tg_edit_or_send(chat_id, msg_id, f"✅ {label} enviado{cat_txt} ({out or 'OK'}).")
+
+                        elif data_str.startswith("st|"):
+                            _, code = data_str.split("|", 1)
+                            fcat = cat_from_code(code)
+                            txt, kb = build_status_view(fcat)
+                            tg("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Atualizado!"})
+                            if chat_id:
+                                tg_edit_or_send(chat_id, msg_id, txt, kb)
+
+                        elif data_str.startswith("dc|"):
+                            _, h_prefix, code = data_str.split("|", 2)
+                            fcat = cat_from_code(code)
+                            txt, kb = build_delete_confirm_view(h_prefix, fcat)
+                            tg("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Confirme a exclusao"})
+                            if chat_id:
+                                tg_edit_or_send(chat_id, msg_id, txt, kb)
+
+                        elif data_str.startswith("dl|"):
+                            _, del_flag, h_prefix, code = data_str.split("|", 3)
+                            fcat = cat_from_code(code)
+                            del_files = (del_flag == "1")
+                            items = qbit_info()
+                            matched = [t["hash"] for t in items if (t.get("hash") or "").startswith(h_prefix)]
+                            if matched:
+                                qbit_delete_hashes(matched, delete_files=del_files)
+                                time.sleep(0.3)
+                            txt, kb = build_status_view(fcat)
+                            cb_msg = "Deletado (+ arquivos)" if del_files else "Torrent removido"
+                            tg("answerCallbackQuery", {"callback_query_id": cb_id, "text": cb_msg})
+                            if chat_id:
+                                tg_edit_or_send(chat_id, msg_id, txt, kb)
+
+                        elif data_str.startswith("th|"):
+                            _, sub_act, h_prefix, code = data_str.split("|", 3)
+                            fcat = cat_from_code(code)
+                            items = qbit_info()
+                            matched = [t["hash"] for t in items if (t.get("hash") or "").startswith(h_prefix)]
+                            if matched:
+                                qbit_action_hashes(sub_act, matched)
+                                time.sleep(0.3)
+                            txt, kb = build_status_view(fcat)
+                            tg("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Pausado" if sub_act == "pause" else "Retomado"})
+                            if chat_id:
+                                tg_edit_or_send(chat_id, msg_id, txt, kb)
+
+                        elif data_str.startswith("act|"):
+                            _, bulk_act, code = data_str.split("|", 2)
+                            fcat = cat_from_code(code)
+                            res_txt = qbit_toggle_all(bulk_act)
+                            time.sleep(0.3)
+                            txt, kb = build_status_view(fcat)
+                            tg("answerCallbackQuery", {"callback_query_id": cb_id, "text": res_txt})
+                            if chat_id:
+                                tg_edit_or_send(chat_id, msg_id, txt, kb)
+                        continue
+
+                    msg = upd.get("message") or {}
+                    uid = str((msg.get("from") or {}).get("id", ""))
+                    chat_id = (msg.get("chat") or {}).get("id")
+                    if not chat_id:
+                        continue
+                    if ALLOWED and uid not in ALLOWED:
+                        tg("sendMessage", {"chat_id": chat_id, "text": "Acesso nao autorizado."})
+                        continue
+
+                    caption_or_text = ((msg.get("caption") or msg.get("text") or "")).strip()
+                    first_tok = caption_or_text.split()[0] if caption_or_text else ""
+                    cat_from_caption = normalize_cat(first_tok)
+
+                    doc = msg.get("document") or {}
+                    fname = (doc.get("file_name") or "").strip()
+                    if doc.get("file_id") and fname.lower().endswith(".torrent"):
+                        tbytes = tg_download_file(doc["file_id"])
+                        if cat_from_caption:
+                            out = qbit_add_torrent_bytes(fname, tbytes, cat_from_caption)
+                            tg("sendMessage", {"chat_id": chat_id, "text": f"✅ Arquivo {fname} enviado na categoria '{cat_from_caption}' ({out or 'OK'})."})
+                        else:
+                            pid = uuid.uuid4().hex[:10]
+                            PENDING[pid] = {
+                                "kind": "torrent",
+                                "filename": fname,
+                                "b64": base64.b64encode(tbytes).decode("ascii"),
+                            }
+                            tg("sendMessage", {
+                                "chat_id": chat_id,
+                                "text": f"📁 Escolha a categoria para {fname}:",
+                                "reply_markup": category_keyboard(pid),
+                            })
+                        continue
+
+                    text = (msg.get("text") or "").strip()
+                    if not text:
+                        continue
+                    if text == "/start":
+                        tg("sendMessage", {
+                            "chat_id": chat_id,
+                            "text": "🤖 Bot online!\nEnvie magnet:? ou .torrent (aparecem botões de categoria).\nComandos: /status, /pausar, /retomar"
+                        })
+                    elif text == "/status":
+                        txt, kb = build_status_view("ALL")
+                        tg("sendMessage", {"chat_id": chat_id, "text": txt, "reply_markup": kb})
+                    elif text == "/pausar":
+                        tg("sendMessage", {"chat_id": chat_id, "text": qbit_toggle_all("pause")})
+                    elif text == "/retomar":
+                        tg("sendMessage", {"chat_id": chat_id, "text": qbit_toggle_all("resume")})
+                    elif "magnet:?" in text:
+                        cat, magnet = parse_category_and_magnet(text)
+                        if cat:
+                            out = qbit_add_magnet(magnet, cat)
+                            tg("sendMessage", {"chat_id": chat_id, "text": f"✅ Magnet enviado na categoria '{cat}' ({out or 'OK'})."})
+                        else:
+                            pid = uuid.uuid4().hex[:10]
+                            PENDING[pid] = {"kind": "magnet", "magnet": magnet}
+                            tg("sendMessage", {
+                                "chat_id": chat_id,
+                                "text": "🧲 Escolha a categoria para este magnet:",
+                                "reply_markup": category_keyboard(pid),
+                            })
+                    else:
+                        tg("sendMessage", {"chat_id": chat_id, "text": "Envie um magnet:?, .torrent ou use /status, /pausar, /retomar."})
+            except Exception as e:
+                print(f"Erro no loop: {e}", flush=True)
+                time.sleep(5)
