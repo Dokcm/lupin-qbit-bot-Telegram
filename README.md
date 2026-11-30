@@ -6,13 +6,16 @@
 
 ## ✨ Features
 
-- 🧲 **Quick download additions:** send `magnet:?` links or `.torrent` files directly in the chat.
+- 🧲 **Quick download additions:** send `magnet:?` links or `.torrent` files directly in the chat. <img width="768" height="1376" alt="image" src="https://github.com/user-attachments/assets/ebf22a41-1bd4-443c-8f37-e18358f1c860" />
+
 - 🗂️ **Interactive category selector:** pick a category via inline buttons (`Filmes`, `series`, `Animes`, `Animations`, or `No category`) — or type the category name before the link/file (e.g., `filmes magnet:?xt=...`) to add it immediately.
-- 📊 **Real-time visual dashboard (`/status`):**
+- 📊 **Real-time visual dashboard (`/status`):** <img width="768" height="1376" alt="image" src="https://github.com/user-attachments/assets/b0e3fe47-b90a-4d7c-97a0-e7c67694ecc9" />
+
   - Progress bar (`▓▓▓▓▓░░░░░`), download/upload speeds, ETA, and status for each torrent.
   - One-tap filtering by category.
 - ⏯️ **Individual and bulk controls:** pause or resume downloads individually using the `#1`, `#2`... buttons, or manage everything at once with `/pausar` and `/retomar`.
-- 🗑️ **Safe deletion with confirmation:** choose between removing only the `.torrent` from the list or deleting both the **torrent + downloaded files** from disk.
+- 🗑️ **Safe deletion with confirmation:** choose between removing only the `.torrent` from the list or deleting both the **torrent + downloaded files** from disk. <img width="768" height="1376" alt="image" src="https://github.com/user-attachments/assets/a4d055cd-ddad-4c9c-bcf2-5026a12165d7" />
+
 - 🔒 **Access control (Whitelist):** only authorized Telegram user IDs can interact with the bot.
 
 ---
