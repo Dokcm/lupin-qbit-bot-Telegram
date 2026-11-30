@@ -7,18 +7,12 @@
 ## ✨ Features
 
 - 🧲 **Quick download additions:** send `magnet:?` links or `.torrent` files directly in the chat.
-- <img width="768" height="1376" alt="image" src="https://github.com/user-attachments/assets/ebf22a41-1bd4-443c-8f37-e18358f1c860" />
-
 - 🗂️ **Interactive category selector:** pick a category via inline buttons (`Filmes`, `series`, `Animes`, `Animations`, or `No category`) — or type the category name before the link/file (e.g., `filmes magnet:?xt=...`) to add it immediately.
 - 📊 **Real-time visual dashboard (`/status`):**
-- <img width="768" height="1376" alt="image" src="https://github.com/user-attachments/assets/b0e3fe47-b90a-4d7c-97a0-e7c67694ecc9" />
-
   - Progress bar (`▓▓▓▓▓░░░░░`), download/upload speeds, ETA, and status for each torrent.
   - One-tap filtering by category.
 - ⏯️ **Individual and bulk controls:** pause or resume downloads individually using the `#1`, `#2`... buttons, or manage everything at once with `/pausar` and `/retomar`.
 - 🗑️ **Safe deletion with confirmation:** choose between removing only the `.torrent` from the list or deleting both the **torrent + downloaded files** from disk.
-- <img width="768" height="1376" alt="image" src="https://github.com/user-attachments/assets/a4d055cd-ddad-4c9c-bcf2-5026a12165d7" />
-
 - 🔒 **Access control (Whitelist):** only authorized Telegram user IDs can interact with the bot.
 
 ---
@@ -151,7 +145,13 @@ To prevent unauthorized users from controlling your downloads, Lupin restricts a
   - Ensure the container can reach `QBIT_URL` over your local network (do not use `localhost` or `127.0.0.1` inside Docker; use your server's LAN IP, such as `http://192.168.1.100:8080`).
   - Double-check your qBittorrent Web UI username and password.
 
--_________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________
+
+<img width="768" height="1376" alt="image" src="https://github.com/user-attachments/assets/776e743b-58da-4e90-baa9-3ffd8416a532" />
+<img width="768" height="1376" alt="image" src="https://github.com/user-attachments/assets/4f6c591a-56f1-4fff-9653-a160ab1fc609" />
+<img width="768" height="1376" alt="image" src="https://github.com/user-attachments/assets/aa3aeb03-dbb6-4200-b35c-bbdbe05b0764" />
+
+
+______________________________________________________________________________________________________________________________________________________________________________________________________________________________
 
 # 🏴‍☠️ Lupin — Bot de Controle do qBittorrent via Telegram
 
